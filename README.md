@@ -1,66 +1,225 @@
 # Rubik's Cube Solver
 
-A 3×3 Rubik's Cube solver written in C++. It has three interchangeable cube representations, four search-based solvers, and an IDA* solver guided by a precomputed corner pattern database.
+A 3×3 Rubik's Cube solver written in C++.
 
-## Features
+It models the cube three different ways and solves it with four search algorithms. The strongest of these is an **IDA\*** search guided by a precomputed **corner pattern database**.
 
-- **Three cube models** share one abstract `RubiksCube` interface:
-  - `RubiksCube3dArray` stores the cube as a `[6][3][3]` array of colors.
-  - `RubiksCube1dArray` stores the same state in a flat 54-cell array.
-  - `RubiksCubeBitboard` packs each face into a `uint64_t`. It's the fastest model, and the pattern database uses it.
-- **All 18 face turns**: `F U L D R B`, each in normal, prime (`'`) and double (`2`) form.
-- **Four solvers**, all templated over the cube model and its hash function:
-  | Solver | Strategy | Notes |
-  |---|---|---|
-  | `DFSSolver` | Depth-first search | Searches to a fixed maximum depth (default 8) |
-  | `BFSSolver` | Breadth-first search | Finds optimal solutions but uses a lot of memory |
-  | `IDDFSSolver` | Iterative-deepening DFS | Finds optimal solutions using little memory (default max depth 7) |
-  | `IDAstarSolver` | Iterative-deepening A* | Uses the corner pattern database as its heuristic and handles much deeper scrambles |
-- **Corner pattern database**: a lookup table that stores how many moves each corner configuration needs to be solved, packed at 4 bits per entry.
+---
+
+## Table of contents
+
+- [Highlights](#highlights)
+- [Architecture](#architecture)
+- [How a cube gets solved](#how-a-cube-gets-solved)
+- [Project structure](#project-structure)
+- [Components in detail](#components-in-detail)
+- [Building](#building)
+- [Usage](#usage)
+- [Performance and limitations](#performance-and-limitations)
+
+---
+
+## Highlights
+
+| | |
+|---|---|
+| **3 cube models** | 3D array · 1D array · 64-bit bitboard, all behind one abstract interface |
+| **4 solvers** | DFS · BFS · IDDFS · IDA\*, all generic (templated) over the cube model |
+| **Pattern database** | 100M corner states, 4 bits each, ~48 MB, built with BFS and loaded from disk |
+| **18 moves** | `L R U D F B`, each in normal, prime (`'`) and double (`2`) form |
+
+---
+
+## Architecture
+
+All three models extend the abstract `RubiksCube` class. Each solver is a template that accepts any model `T` together with its hash function `H`.
+
+```mermaid
+classDiagram
+    direction TB
+
+    class RubiksCube {
+        <<abstract>>
+        +getColor(face, row, col)
+        +isSolved()
+        +move(m) / invert(m)
+        +f() u() l() r() d() b() ...
+        +randomShuffleCube(n)
+        +print()
+        +getCornerIndex(i)
+        +getCornerOrientation(i)
+    }
+
+    class RubiksCube3dArray {
+        char cube[6][3][3]
+    }
+    class RubiksCube1dArray {
+        char cube[54]
+    }
+    class RubiksCubeBitboard {
+        uint64_t bitboard[6]
+    }
+
+    RubiksCube <|-- RubiksCube3dArray
+    RubiksCube <|-- RubiksCube1dArray
+    RubiksCube <|-- RubiksCubeBitboard
+
+    class DFSSolver~T,H~
+    class BFSSolver~T,H~
+    class IDDFSSolver~T,H~
+    class IDAstarSolver~T,H~
+
+    IDDFSSolver ..> DFSSolver : runs with increasing depth
+    IDAstarSolver --> CornerPatternDatabase : heuristic
+
+    class PatternDatabase {
+        <<abstract>>
+        NibbleArray database
+        +getDatabaseIndex(cube)*
+        +getNumMoves(cube)
+        +setNumMoves(cube, n)
+        +toFile(path) / fromFile(path)
+    }
+    class CornerPatternDatabase {
+        PermutationIndexer~8~ permIndexer
+        +getDatabaseIndex(cube)
+    }
+    class CornerDBMaker {
+        +bfsAndStore()
+    }
+
+    PatternDatabase <|-- CornerPatternDatabase
+    CornerDBMaker --> CornerPatternDatabase : fills and saves
+```
+
+---
+
+## How a cube gets solved
+
+The program has two separate jobs:
+
+1. **Building the database (once, offline):** fill the corner pattern database and save it to disk. The repo already includes the result.
+2. **Solving (every run):** load the database and use it to guide IDA\* to the solved state.
+
+### 1. Building the pattern database (one-time)
+
+```mermaid
+flowchart LR
+    A([Solved cube]) --> B[BFS: apply all 18 moves<br/>level by level]
+    B --> C[For each state reached:<br/>rank corner permutation<br/>+ corner orientation]
+    C --> D[(NibbleArray<br/>index → min moves)]
+    D -->|toFile| E[[Databases/cornerDepth5V1.txt<br/>~48 MB]]
+```
+
+### 2. Solving a scrambled cube
+
+```mermaid
+flowchart TD
+    S([Start]) --> L[Load corner database from disk]
+    L --> OK{Loaded?}
+    OK -- no --> ERR([Print error and exit])
+    OK -- yes --> SC[Scramble cube with random moves]
+    SC --> B0[bound = 1]
+    B0 --> SEARCH[Search: expand states in order of<br/>moves so far + DB estimate]
+    SEARCH --> PRUNE{moves so far + estimate<br/>&gt; bound?}
+    PRUNE -- yes --> NB[Skip state, remember<br/>smallest value over bound]
+    PRUNE -- no --> SOLVED{Cube solved?}
+    SOLVED -- no --> SEARCH
+    NB --> SEARCH
+    SEARCH -- nothing left to expand --> RAISE[bound = smallest value seen<br/>over the old bound]
+    RAISE --> SEARCH
+    SOLVED -- yes --> BT[Walk back-pointers from the<br/>solved state to the start]
+    BT --> OUT([Print solved cube and move list])
+```
+
+---
 
 ## Project structure
 
 ```
-.
-├── CMakeLists.txt
-├── main.cpp                       # Entry point: scramble a cube and solve it with IDA*
-├── Model/
-│   ├── RubiksCube.h / .cpp        # Abstract base class: moves, printing, shuffling, corner helpers
-│   ├── RubiksCube3dArray.cpp      # 3D array model + Hash3d
-│   ├── RubiksCube1dArray.cpp      # 1D array model + Hash1d
-│   └── RubiksCubeBitboard.cpp     # Bitboard model + HashBitboard
-├── Solver/
-│   ├── DFSSolver.h
-│   ├── BFSSolver.h
-│   ├── IDDFSSolver.h
-│   └── IDAstarSolver.h
-├── PatternDatabases/
-│   ├── PatternDatabase.h / .cpp   # Generic nibble-backed pattern database with file I/O
-│   ├── CornerPatternDatabase.*    # Indexes the cube by corner permutation × orientation
-│   ├── CornerDBMaker.*            # Builds the corner database with BFS and writes it to disk
-│   ├── PermutationIndexer.h       # Ranks permutations (Lehmer code)
-│   ├── NibbleArray.*              # Array that stores 4 bits per entry
-│   └── math.*                     # Factorial / combination helpers
-└── Databases/
-    └── cornerDepth5V1.txt         # Precomputed corner pattern database (~48 MB binary)
+rubiks-cube-solver/
+│
+├── main.cpp                 ▶ entry point: scrambles a cube and solves it with IDA*
+├── CMakeLists.txt           ▶ build config (also passes the database path to the program)
+│
+├── Model/                   ── HOW THE CUBE IS STORED ──────────────────────────
+│   ├── RubiksCube.h/.cpp        abstract base: moves, print, shuffle, corner helpers
+│   ├── RubiksCube3dArray.cpp    cube as char[6][3][3]          + Hash3d
+│   ├── RubiksCube1dArray.cpp    cube as char[54]               + Hash1d
+│   └── RubiksCubeBitboard.cpp   cube as 6 × uint64_t           + HashBitboard
+│
+├── Solver/                  ── HOW THE CUBE IS SOLVED ──────────────────────────
+│   ├── DFSSolver.h              depth-first search up to a max depth
+│   ├── BFSSolver.h              breadth-first search (shortest solution)
+│   ├── IDDFSSolver.h            iterative deepening DFS (shortest, low memory)
+│   └── IDAstarSolver.h          IDA* with the corner database as heuristic
+│
+├── PatternDatabases/        ── THE HEURISTIC ───────────────────────────────────
+│   ├── PatternDatabase.h/.cpp   generic database: get/set moves, save/load file
+│   ├── CornerPatternDatabase.*  maps a cube to an index via its 8 corners
+│   ├── CornerDBMaker.*          builds the corner database with BFS
+│   ├── PermutationIndexer.h     ranks a permutation to a unique number
+│   ├── NibbleArray.*            packed array: 2 values per byte
+│   └── math.*                   factorial / combinations helpers
+│
+└── Databases/               ── PRECOMPUTED DATA ────────────────────────────────
+    └── cornerDepth5V1.txt       corner database (binary, ~48 MB)
 ```
 
-## How it works
+Dependencies only point one way:
 
-### Cube representation
-Each model implements `getColor`, `isSolved` and the 18 moves. The base class provides `print()` on top of these, along with `randomShuffleCube(n)`, `move`/`invert` and the corner helpers. `print()` draws the cube flat, with Up on top, Left/Front/Right/Back across the middle, and Down at the bottom.
+```mermaid
+flowchart LR
+    main[main.cpp] --> Solver
+    Solver --> Model
+    Solver --> PatternDatabases
+    PatternDatabases --> Model
+    PatternDatabases -.loads.-> Databases[(Databases/)]
+```
 
-### Corner pattern database
-The 8 corners can be in 8! = 40,320 permutations. Seven of them can each twist 3 ways, and the eighth is then fixed, giving 3⁷ = 2,187 orientations. Each configuration gets an index from its permutation rank (via `PermutationIndexer`) and its orientation number. The value stored at that index is the minimum number of moves needed to solve the corners, kept in a `NibbleArray` at 4 bits per entry.
+---
 
-`CornerDBMaker` runs a BFS outward from the solved cube and writes the table to disk as raw binary. Every move sequence needs at least as many moves as solving its corners alone, so this value is an admissible heuristic for IDA*.
+## Components in detail
 
-### IDA* search
-`IDAstarSolver` loads the database from disk. It then runs repeated best-first searches, each bounded by `depth + heuristic`, and raises the bound to the smallest value that went over it until it reaches a solved state. After that it follows back-pointers from the solved state to rebuild the move sequence.
+### Cube models (`Model/`)
+
+Each model implements `getColor`, `isSolved` and the 18 moves. The base class builds `print()`, `move`/`invert`, `randomShuffleCube` and the corner helpers on top of them.
+
+| Model | Storage | Idea |
+|---|---|---|
+| `RubiksCube3dArray` | `char[6][3][3]` | Mirrors the physical cube, so it's the easiest to read |
+| `RubiksCube1dArray` | `char[54]` | The same layout flattened, with index math in place of nested arrays |
+| `RubiksCubeBitboard` | `uint64_t[6]` | Each face is one integer (8 stickers × 8 bits), and turning a face is a bit rotation |
+
+`print()` lays the cube out flat:
+
+```
+        U
+    L   F   R   B
+        D
+```
+
+### Solvers (`Solver/`)
+
+| Solver | Strategy | Shortest solution? | Memory |
+|---|---|---|---|
+| `DFSSolver` | Try moves depth-first up to a max depth (default 8) | ❌ | Low |
+| `BFSSolver` | Explore level by level, keeping back-pointers | ✅ | Very high |
+| `IDDFSSolver` | Run DFS with depth limit 1, 2, 3, … | ✅ | Low |
+| `IDAstarSolver` | Search guided by `moves so far + database estimate`, raising the bound each round | ✅ | High in this implementation (see [limitations](#performance-and-limitations)) |
+
+### Corner pattern database (`PatternDatabases/`)
+
+- **What it stores:** for every arrangement of the 8 corners, the minimum number of moves needed to solve those corners.
+- **Size:** 8! permutations × 3⁷ orientations = 88,179,840 real states, at 4 bits per entry. The code reserves 100,179,840 slots, which is ~48 MB on disk.
+- **Indexing:** `PermutationIndexer` turns the corner order into a number (a Lehmer code). The twists of 7 corners become a base-3 number (the 8th corner's twist follows from the other 7). The two combine into a single index.
+- **Why it works as a heuristic:** solving the whole cube can never take fewer moves than solving just its corners. So the stored value never overestimates, which is what IDA\* needs to find the shortest solution.
+
+---
 
 ## Building
 
-The code includes `<bits/stdc++.h>`, so it needs **GCC**. Apple Clang doesn't provide that header.
+> The code includes `<bits/stdc++.h>`, so it needs **GCC**. Apple Clang doesn't provide that header.
 
 **Linux / Windows (MinGW):**
 ```bash
@@ -68,7 +227,7 @@ cmake -S . -B build
 cmake --build build
 ```
 
-**macOS:** install GCC with Homebrew and point CMake to it:
+**macOS** (install GCC with Homebrew and point CMake to it):
 ```bash
 brew install gcc
 cmake -S . -B build -DCMAKE_CXX_COMPILER=g++-14   # use the version Homebrew installed
@@ -77,18 +236,22 @@ cmake --build build
 
 Requires CMake ≥ 3.20 and C++14.
 
+---
+
 ## Usage
 
-1. The precomputed database (`Databases/cornerDepth5V1.txt`) is part of the repo. CMake passes its absolute path to the program, so it loads correctly whichever directory you run the program from.
-2. Build, then run the program:
-   ```bash
-   ./build/rubiks_cube_solver
-   ```
-   It scrambles a bitboard cube with 13 random moves, prints the cube and the scramble, solves it with IDA*, and prints the solved cube and the solution moves.
+```bash
+./build/rubiks_cube_solver
+```
 
-`main.cpp` also contains commented-out examples for each model and for the DFS, BFS and IDDFS solvers, plus database tests. Uncomment a section to try it.
+The program:
+1. Loads `Databases/cornerDepth5V1.txt`. CMake gives the program the file's full path, so it works whichever directory you run it from.
+2. Scrambles a bitboard cube with 13 random moves and prints the cube and the scramble.
+3. Solves it with IDA\* and prints the solved cube and the solution.
 
-### Example
+`main.cpp` also contains commented-out demos for each model and for the DFS, BFS and IDDFS solvers. Uncomment one to try it.
+
+### Using the solver in code
 
 ```cpp
 RubiksCubeBitboard cube;
@@ -106,3 +269,31 @@ for (auto m : solution) cout << RubiksCube::getMove(m) << " ";
 CornerDBMaker dbMaker("Databases/cornerDepth5V1.txt", 0x99);
 dbMaker.bfsAndStore();
 ```
+
+---
+
+## Performance and limitations
+
+These were measured with IDA\* on non-cancelling random scrambles. Every solution was checked by applying it to the scrambled cube.
+
+| Scramble length | Result | Time | Peak memory |
+|---|---|---|---|
+| 8 moves | Solved (8 moves) | 0.02 s | 0.1 GB |
+| 10 moves | Solved (10 moves) | 0.03 s | 0.1 GB |
+| 12 moves | Solved (12 moves) | 4 s | 1.5 GB |
+| 14 moves | Not finished after 2.5 min | – | still growing |
+
+A fully scrambled cube is typically 18–20 moves from solved, so it's currently **beyond this solver's reach**. Two reasons:
+
+- **Limited heuristic:** the database only covers corners, which caps its estimates at about 8–9 moves.
+- **Memory use:** the IDA\* implementation keeps a `visited` map of every state it has seen. A classic IDA\* uses depth-first search with almost no memory.
+
+Also, `randomShuffleCube` doesn't prevent moves that cancel each other (e.g. `F F'`), so the 13-move demo scramble in `main.cpp` is usually much shorter in practice.
+
+### Possible improvements
+
+- Let the user enter a scramble (e.g. `R U R' U' F2`).
+- Make IDA\* a true depth-first search with constant memory.
+- Add edge pattern databases for a stronger heuristic.
+- Add Kociemba's two-phase algorithm to solve any scramble in under a second.
+- Replace `<bits/stdc++.h>` with standard headers so it builds with Clang.
