@@ -79,7 +79,7 @@ Requires CMake ≥ 3.20 and C++14.
 
 ## Usage
 
-1. Open `main.cpp` and set `fileName` to the absolute path of `Databases/cornerDepth5V1.txt` on your machine. It currently holds a hardcoded Windows path.
+1. The precomputed database (`Databases/cornerDepth5V1.txt`) is part of the repo. CMake passes its absolute path to the program, so it loads correctly whichever directory you run the program from.
 2. Build, then run the program:
    ```bash
    ./build/rubiks_cube_solver

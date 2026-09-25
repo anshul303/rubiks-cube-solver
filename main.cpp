@@ -261,7 +261,11 @@ int main() {
 
 
 // CornerDBMaker Testing --------------------------------------------------------------------------
-    string fileName = "C:\\Users\\user\\CLionProjects\\rubiks-cube-solver\\Databases\\cornerDepth5V1.txt";
+#ifdef CORNER_DB_PATH
+    string fileName = CORNER_DB_PATH;
+#else
+    string fileName = "Databases/cornerDepth5V1.txt";
+#endif
 
 //    Code to create Corner Database
 //    CornerDBMaker dbMaker(fileName, 0x99);

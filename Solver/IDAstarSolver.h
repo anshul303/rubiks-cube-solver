@@ -80,7 +80,10 @@ public:
 
     IDAstarSolver(T _rubiksCube, string fileName) {
         rubiksCube = _rubiksCube;
-        cornerDB.fromFile(fileName);
+        if (!cornerDB.fromFile(fileName)) {
+            cerr << "Error: could not open corner pattern database at: " << fileName << "\n";
+            exit(1);
+        }
     }
 
     vector<RubiksCube::MOVE> solve() {
